@@ -14,6 +14,7 @@
 #
 # Env: TAG=g1 SUT=home-timeline-service NODE=node-4 CPUSET=2-3 WLGEN_NODE=node-4 WLGEN_CPUS=8-15
 #      WINDOW_MS=100 RAW=1 DISABLE=0 STRESSOR=none|capacity-cut  DB_NODE=node-3 (datastores + nginx)
+#      PIN=0 (Phase J): the SUT without taskset (placed by the scheduler, a cpu.max set by the caller)
 set -euo pipefail
 
 NS=${NS:-sn}
@@ -145,7 +146,7 @@ cmd_deploy() {
   IFS=',' read -r -a others <<< "$OTHER_NODES"
   local i=0
   for svc in $INSTRUMENTED; do
-    if [ "$svc" = "$SUT" ]; then deploy_svc $run $svc $NODE 1; else deploy_svc $run $svc ${others[$((i % ${#others[@]}))]} 0; i=$((i + 1)); fi
+    if [ "$svc" = "$SUT" ]; then deploy_svc $run $svc $NODE ${PIN:-1}; else deploy_svc $run $svc ${others[$((i % ${#others[@]}))]} 0; i=$((i + 1)); fi
   done
   # the remaining C++ services off the service node
   for svc in $CPP_SERVICES; do

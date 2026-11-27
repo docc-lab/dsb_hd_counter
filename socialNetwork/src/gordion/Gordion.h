@@ -41,8 +41,9 @@
 // SO_TIMESTAMPNS set; TSocketTS::read uses recvmsg and keeps the SCM_TIMESTAMPNS of the last segment it copied in a thread-
 // local, which getContext takes as the request's start when it is newer than the thread's previous completion (a request's
 // frame arrives in the segment the server thread was blocked on). Without it (no cmsg, or an older stamp) the start is the
-// handler entry as before and the request counts in "lat_fb" (fallback). The handler-entry latency keeps its own histogram
-// ("lath": [n, p50, p90, p99]) so the two can be compared per window. GORDION_RXTS=0 turns the stamp off (entry only).
+// handler entry as before and the request counts in "lat_fb" (fallback). Session 2 (RESULTS-J 3): "lat" stays the
+// handler-entry latency (the scoring Lat every dictionary and the scorer read), the receive-stamped one is "latr" beside it;
+// both p50/p90/p99 are interpolated inside their histogram bin. GORDION_RXTS=0 turns the stamp off (then "latr" = "lat").
 #ifndef SOCIAL_NETWORK_MICROSERVICES_GORDION_H
 #define SOCIAL_NETWORK_MICROSERVICES_GORDION_H
 
@@ -255,6 +256,34 @@ class Recorder {
     int e = (i >> kHistBits) + kHistBits - 1;
     int64_t sub = i & ((1 << kHistBits) - 1);
     return (((int64_t)1 << kHistBits) + sub) * ((int64_t)1 << (e - kHistBits)) + ((int64_t)1 << (e - kHistBits)) / 2;
+  }
+  // J3 (session 2): the bin's edges, for quantiles interpolated inside the bin instead of its midpoint (a p50 that sits on a
+  // bin edge no longer flips by one bin, about 9 %, between windows)
+  static int64_t histLo(int i) {
+    if (i < (1 << kHistBits)) return i;
+    int e = (i >> kHistBits) + kHistBits - 1;
+    int64_t sub = i & ((1 << kHistBits) - 1);
+    return (((int64_t)1 << kHistBits) + sub) * ((int64_t)1 << (e - kHistBits));
+  }
+  static int64_t histHi(int i) {
+    if (i < (1 << kHistBits)) return i + 1;
+    int e = (i >> kHistBits) + kHistBits - 1;
+    return histLo(i) + ((int64_t)1 << (e - kHistBits));
+  }
+  // p50, p90, p99 of a window's bin counts d[] (n = their sum), each interpolated linearly inside the bin it falls in
+  static void histQuantiles(const uint64_t *d, uint64_t n, int64_t q[3]) {
+    q[0] = q[1] = q[2] = 0;
+    if (n == 0) return;
+    uint64_t want[3] = {(n + 1) / 2, (n * 9 + 9) / 10, (n * 99 + 99) / 100}, acc = 0;
+    int k = 0;
+    for (int i = 0; i < kHistN && k < 3; i++) {
+      uint64_t before = acc;
+      acc += d[i];
+      while (k < 3 && acc >= want[k]) {
+        double f = d[i] ? (double)(want[k] - before) / (double)d[i] : 1.0;
+        q[k++] = histLo(i) + (int64_t)(f * (double)(histHi(i) - histLo(i)));
+      }
+    }
   }
   void histAdd(int64_t v) { tc()->hist[histIdx(v)].fetch_add(1, std::memory_order_relaxed); }
   void histAddH(int64_t v) { tc()->histh[histIdx(v)].fetch_add(1, std::memory_order_relaxed); }
@@ -659,34 +688,20 @@ class Recorder {
         _histPrev[i] = sumHist[i];
         n += d[i];
       }
-      int64_t q[3] = {0, 0, 0};
-      if (n > 0) {
-        uint64_t want[3] = {(n + 1) / 2, (n * 9 + 9) / 10, (n * 99 + 99) / 100}, acc = 0;
-        int k = 0;
-        for (int i = 0; i < kHistN && k < 3; i++) {
-          acc += d[i];
-          while (k < 3 && acc >= want[k]) q[k++] = histMid(i);
-        }
-      }
-      sb += ",\"lat\":[" + std::to_string(n) + "," + std::to_string(q[0]) + "," + std::to_string(q[1]) + "," +
-            std::to_string(q[2]) + "],\"sample\":" + std::to_string(_sampleN.load());
-      // J2: the handler-entry histogram beside it, and the timed requests that fell back to the entry
+      int64_t q[3];
+      histQuantiles(d, n, q);   // the socket-receive Lat (J2): reported beside the scoring Lat as "latr"
+      // the handler-entry histogram: "lat" stays the scoring Lat (every dictionary, scorer and analysis reads it), as in g9
       uint64_t dh[kHistN], nh = 0;
       for (int i = 0; i < kHistN; i++) {
         dh[i] = sumHistH[i] - _histPrevH[i];
         _histPrevH[i] = sumHistH[i];
         nh += dh[i];
       }
-      int64_t qh[3] = {0, 0, 0};
-      if (nh > 0) {
-        uint64_t want[3] = {(nh + 1) / 2, (nh * 9 + 9) / 10, (nh * 99 + 99) / 100}, acc = 0;
-        int k = 0;
-        for (int i = 0; i < kHistN && k < 3; i++) {
-          acc += dh[i];
-          while (k < 3 && acc >= want[k]) qh[k++] = histMid(i);
-        }
-      }
-      sb += ",\"lath\":[" + std::to_string(nh) + "," + std::to_string(qh[0]) + "," + std::to_string(qh[1]) + "," + std::to_string(qh[2]) + "]";
+      int64_t qh[3];
+      histQuantiles(dh, nh, qh);
+      sb += ",\"lat\":[" + std::to_string(nh) + "," + std::to_string(qh[0]) + "," + std::to_string(qh[1]) + "," +
+            std::to_string(qh[2]) + "],\"sample\":" + std::to_string(_sampleN.load());
+      sb += ",\"latr\":[" + std::to_string(n) + "," + std::to_string(q[0]) + "," + std::to_string(q[1]) + "," + std::to_string(q[2]) + "]";
       sb += ",\"lat_fb\":" + std::to_string(sumFb - _prevFb) + ",\"rxts\":" + std::string(_rxts ? "1" : "0");
       _prevFb = sumFb;
     }

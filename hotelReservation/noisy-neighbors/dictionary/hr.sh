@@ -15,6 +15,7 @@
 #      AGGR="search geo rate" colocates+pins those services on the SUT's cores (stage-3 aggressor, F9)
 #      WINDOW_MS=100 RAW=1 DISABLE=0 (GORDION_DISABLE for the B0 overhead run) PERF_HOOKS=0
 #      STRESSOR=none|aggressor|capacity-cut (label in meta.json, F9) JAEGER_SAMPLE_RATIO=0
+#      PIN=0 (Phase J): the SUT without taskset and without GOMAXPROCS (Go takes it from cpu.max)
 set -euo pipefail
 
 HR=${HR:-/local/hr/hotelReservation}
@@ -127,7 +128,7 @@ cmd_deploy() {
   local i=0
   for svc in $SERVICES; do
     if [ "$svc" = "$SUT" ]; then
-      deploy_svc $run $svc $NODE 1
+      deploy_svc $run $svc $NODE ${PIN:-1}
     elif [[ " $AGGR " == *" $svc "* ]]; then
       deploy_svc $run $svc $NODE 1
     else

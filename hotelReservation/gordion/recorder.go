@@ -628,13 +628,38 @@ func (r *Recorder) histWindow() (n uint64, p50, p90, p99 int64) {
 	var acc uint64
 	k := 0
 	for i := 0; i < histN && k < 3; i++ {
+		before := acc
 		acc += d[i]
 		for k < 3 && acc >= q[k] {
-			out[k] = histMid(i)
+			// J3 (session 2): interpolated inside the bin instead of its midpoint (no one-bin flips of a p50 on a bin edge)
+			f := 1.0
+			if d[i] > 0 {
+				f = float64(q[k]-before) / float64(d[i])
+			}
+			lo, hi := histLo(i), histHi(i)
+			out[k] = lo + int64(f*float64(hi-lo))
 			k++
 		}
 	}
 	return n, out[0], out[1], out[2]
+}
+
+// histLo and histHi are the edges of bucket i in ns.
+func histLo(i int) int64 {
+	if i < 1<<histBits {
+		return int64(i)
+	}
+	e := i>>histBits + histBits - 1
+	sub := int64(i & (1<<histBits - 1))
+	return (1<<histBits + sub) << uint(e-histBits)
+}
+
+func histHi(i int) int64 {
+	if i < 1<<histBits {
+		return int64(i) + 1
+	}
+	e := i>>histBits + histBits - 1
+	return histLo(i) + int64(1)<<uint(e-histBits)
 }
 
 // acquireGate takes a gate slot for the request (blocking; a cancelled ctx lets
