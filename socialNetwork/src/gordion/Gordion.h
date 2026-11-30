@@ -271,19 +271,45 @@ class Recorder {
     return histLo(i) + ((int64_t)1 << (e - kHistBits));
   }
   // p50, p90, p99 of a window's bin counts d[] (n = their sum), each interpolated linearly inside the bin it falls in
-  static void histQuantiles(const uint64_t *d, uint64_t n, int64_t q[3]) {
-    q[0] = q[1] = q[2] = 0;
+  // g12 (RESULTS-J 4.2g): six quantiles from the histogram at flush, interpolated inside the bin: q = p50, p90, p99, p10, p25, p75
+  // (the first three in the positions g9-g11 wrote; (n p + p) truncated = (n+1)/2, (9n+9)/10, (99n+99)/100 for the old three)
+  // L4 round 7: a seventh quantile, p95, in q[6] (written as "lat95" beside the lat array; the array's layout stands)
+  static void histQuantiles(const uint64_t *d, uint64_t n, int64_t q[7]) {
+    for (int k = 0; k < 7; k++) q[k] = 0;
     if (n == 0) return;
-    uint64_t want[3] = {(n + 1) / 2, (n * 9 + 9) / 10, (n * 99 + 99) / 100}, acc = 0;
+    const double ps[7] = {0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99};
+    const int slot[7] = {3, 4, 0, 5, 1, 6, 2};
+    uint64_t want[7], acc = 0;
+    for (int k = 0; k < 7; k++) want[k] = (uint64_t)((double)n * ps[k] + ps[k]);
     int k = 0;
-    for (int i = 0; i < kHistN && k < 3; i++) {
+    for (int i = 0; i < kHistN && k < 7; i++) {
       uint64_t before = acc;
       acc += d[i];
-      while (k < 3 && acc >= want[k]) {
+      while (k < 7 && acc >= want[k]) {
         double f = d[i] ? (double)(want[k] - before) / (double)d[i] : 1.0;
-        q[k++] = histLo(i) + (int64_t)(f * (double)(histHi(i) - histLo(i)));
+        q[slot[k++]] = histLo(i) + (int64_t)(f * (double)(histHi(i) - histLo(i)));
       }
     }
+  }
+  // g12: the handler threads, registered once per thread at its first handler entry (thread-local flag), dumped to <GORDION_OUT>.tids
+  // whenever the set changed (the probe's handler-thread wait split reads it)
+  void registerTid() {
+    static thread_local bool reg = false;
+    if (reg) return;
+    reg = true;
+    int64_t t = (int64_t)syscall(SYS_gettid);
+    std::lock_guard<std::mutex> g(_tidMu);
+    _tids.push_back(t);
+    _tidsDirty = true;
+  }
+  void dumpTids() {
+    std::lock_guard<std::mutex> g(_tidMu);
+    if (!_tidsDirty || _tidsPath.empty()) return;
+    std::FILE *tf = std::fopen(_tidsPath.c_str(), "w");
+    if (!tf) return;
+    for (int64_t t : _tids) std::fprintf(tf, "%lld\n", (long long)t);
+    std::fclose(tf);
+    _tidsDirty = false;
   }
   void histAdd(int64_t v) { tc()->hist[histIdx(v)].fetch_add(1, std::memory_order_relaxed); }
   void histAddH(int64_t v) { tc()->histh[histIdx(v)].fetch_add(1, std::memory_order_relaxed); }
@@ -367,6 +393,7 @@ class Recorder {
     if (const char *v = std::getenv("GORDION_CTL")) _ctl = v;
     if (const char *v = std::getenv("GORDION_RXTS")) _rxts = std::string(v) != "0";
     _f = std::fopen(out, "a");
+    _tidsPath = std::string(out) + ".tids";   // g12
     if (!_f) {
       std::fprintf(stderr, "gordion: cannot open %s\n", out);
       return;
@@ -688,7 +715,7 @@ class Recorder {
         _histPrev[i] = sumHist[i];
         n += d[i];
       }
-      int64_t q[3];
+      int64_t q[7];
       histQuantiles(d, n, q);   // the socket-receive Lat (J2): reported beside the scoring Lat as "latr"
       // the handler-entry histogram: "lat" stays the scoring Lat (every dictionary, scorer and analysis reads it), as in g9
       uint64_t dh[kHistN], nh = 0;
@@ -697,11 +724,11 @@ class Recorder {
         _histPrevH[i] = sumHistH[i];
         nh += dh[i];
       }
-      int64_t qh[3];
+      int64_t qh[7];
       histQuantiles(dh, nh, qh);
       sb += ",\"lat\":[" + std::to_string(nh) + "," + std::to_string(qh[0]) + "," + std::to_string(qh[1]) + "," +
-            std::to_string(qh[2]) + "],\"sample\":" + std::to_string(_sampleN.load());
-      sb += ",\"latr\":[" + std::to_string(n) + "," + std::to_string(q[0]) + "," + std::to_string(q[1]) + "," + std::to_string(q[2]) + "]";
+            std::to_string(qh[2]) + "," + std::to_string(qh[3]) + "," + std::to_string(qh[4]) + "," + std::to_string(qh[5]) + "],\"lat95\":" + std::to_string(qh[6]) + ",\"sample\":" + std::to_string(_sampleN.load());   // g12: + p10, p25, p75; L4 round 7: lat95
+      sb += ",\"latr\":[" + std::to_string(n) + "," + std::to_string(q[0]) + "," + std::to_string(q[1]) + "," + std::to_string(q[2]) + "," + std::to_string(q[3]) + "," + std::to_string(q[4]) + "," + std::to_string(q[5]) + "]";
       sb += ",\"lat_fb\":" + std::to_string(sumFb - _prevFb) + ",\"rxts\":" + std::string(_rxts ? "1" : "0");
       _prevFb = sumFb;
     }
@@ -738,6 +765,7 @@ class Recorder {
     sb += "}}\n";
     std::fputs(sb.c_str(), _f);
     std::fflush(_f);
+    dumpTids();   // g12
   }
 
   bool _enabled = false;
@@ -766,6 +794,10 @@ class Recorder {
   uint64_t _histPrevH[kHistN] = {};  // J2
   int64_t _prevFb = 0;               // J2
   bool _rxts = true;                 // J2: GORDION_RXTS=0 turns the receive stamp off
+  std::mutex _tidMu;                 // g12: the handler threads' ids
+  std::vector<int64_t> _tids;
+  bool _tidsDirty = false;
+  std::string _tidsPath;
 };
 
 // Server-side hook: one ReqState per request, kept in a thread-local for the duration of the
@@ -778,6 +810,7 @@ class EventHandler : public apache::thrift::TProcessorEventHandler {
     int md = r.Mode();
     if (md == 0) return nullptr;  // K5: interceptor off
     ReqState *st = state(r.Diag());
+    r.registerTid();   // g12: this thread runs handlers
     st->lite = md;
     st->method = r.methodIndex(fn_name);
     if (md & 2) r.slotBegin();

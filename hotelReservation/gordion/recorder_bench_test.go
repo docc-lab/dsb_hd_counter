@@ -110,9 +110,12 @@ func TestHist(t *testing.T) {
 		r.hist[histIdx(v)]++
 	}
 	sortI64(xs)
-	n, p50, p90, p99 := r.histWindow()
+	n, p50, p90, p99, _, _, _, p95 := r.histWindow()
 	if n != uint64(len(xs)) {
 		t.Fatalf("n %d", n)
+	}
+	if p95 < p90 || p95 > p99 {
+		t.Fatalf("p95 %d outside p90 %d .. p99 %d", p95, p90, p99)
 	}
 	for _, c := range []struct {
 		got int64
@@ -123,7 +126,7 @@ func TestHist(t *testing.T) {
 			t.Errorf("p%.0f: got %d want %d (%.1f %%)", c.p*100, c.got, want, d*100)
 		}
 	}
-	if n2, _, _, _ := r.histWindow(); n2 != 0 {
+	if n2, _, _, _, _, _, _, _ := r.histWindow(); n2 != 0 {
 		t.Fatalf("second window not empty: %d", n2)
 	}
 }

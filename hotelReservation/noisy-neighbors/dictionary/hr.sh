@@ -155,7 +155,7 @@ cmd_wlgen() {
   mkdir -p $RESULTS/$run
   local q; q=$(printf '%q ' "$@")
   log "hrgen on $WLGEN_NODE (cpus $WLGEN_CPUS) -> http://$ip:5000 : $*"
-  scp -q -o BatchMode=yes $HR/hrgen $WLGEN_NODE:/tmp/hrgen
+  scp -q -o BatchMode=yes $HR/hrgen $WLGEN_NODE:/tmp/hrgen.new && ssh -o BatchMode=yes $WLGEN_NODE "mv -f /tmp/hrgen.new /tmp/hrgen"   # J5: a running generator (the compose load) holds the old binary: replace by rename, never write into it (ETXTBSY aborts under set -e)
   ssh -o BatchMode=yes $WLGEN_NODE "mkdir -p /tmp/wlres/$run && taskset -c $WLGEN_CPUS /tmp/hrgen -url http://$ip:5000 -out /tmp/wlres/$run/wlgen.jsonl $q 2>&1 | tail -3" >&2
   scp -q -o BatchMode=yes "$WLGEN_NODE:/tmp/wlres/$run/*" $RESULTS/$run/
   tail -1 $RESULTS/$run/wlgen.jsonl

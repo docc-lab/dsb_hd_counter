@@ -611,8 +611,9 @@ func histMid(i int) int64 {
 	return (1<<histBits+sub)<<uint(e-histBits) + (int64(1)<<uint(e-histBits))/2
 }
 
-// histWindow returns the timed requests since the previous call and their p50, p90 and p99 (ns).
-func (r *Recorder) histWindow() (n uint64, p50, p90, p99 int64) {
+// histWindow returns the timed requests since the previous call and their p50, p90, p99, p10, p25, p75 and p95 (ns; gordionj3 adds
+// p10 / p25 / p75, RESULTS-J 4.2g; Phase L4 round 7 adds p95, written as "lat95" beside the lat array), each interpolated inside its bin.
+func (r *Recorder) histWindow() (n uint64, p50, p90, p99, p10, p25, p75, p95 int64) {
 	var d [histN]uint64
 	for i := range d {
 		c := atomic.LoadUint64(&r.hist[i])
@@ -621,27 +622,32 @@ func (r *Recorder) histWindow() (n uint64, p50, p90, p99 int64) {
 		n += d[i]
 	}
 	if n == 0 {
-		return 0, 0, 0, 0
+		return 0, 0, 0, 0, 0, 0, 0, 0
 	}
-	q := [3]uint64{(n + 1) / 2, (n*9 + 9) / 10, (n*99 + 99) / 100}
-	var out [3]int64
+	ps := [7]float64{0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99}
+	slot := [7]int{3, 4, 0, 5, 1, 6, 2}
+	var q [7]uint64
+	for k := range q {
+		q[k] = uint64(float64(n)*ps[k] + ps[k]) // (n p + p) truncated: (n+1)/2, (9n+9)/10, (99n+99)/100 for the old three
+	}
+	var out [7]int64
 	var acc uint64
 	k := 0
-	for i := 0; i < histN && k < 3; i++ {
+	for i := 0; i < histN && k < 7; i++ {
 		before := acc
 		acc += d[i]
-		for k < 3 && acc >= q[k] {
+		for k < 7 && acc >= q[k] {
 			// J3 (session 2): interpolated inside the bin instead of its midpoint (no one-bin flips of a p50 on a bin edge)
 			f := 1.0
 			if d[i] > 0 {
 				f = float64(q[k]-before) / float64(d[i])
 			}
 			lo, hi := histLo(i), histHi(i)
-			out[k] = lo + int64(f*float64(hi-lo))
+			out[slot[k]] = lo + int64(f*float64(hi-lo))
 			k++
 		}
 	}
-	return n, out[0], out[1], out[2]
+	return n, out[0], out[1], out[2], out[3], out[4], out[5], out[6]
 }
 
 // histLo and histHi are the edges of bucket i in ns.
@@ -1074,7 +1080,7 @@ func (r *Recorder) flush(winStart time.Time, buckets []bucket) {
 	sb.WriteString(`,"drop":`)
 	sb.WriteString(strconv.FormatInt(dropped, 10))
 	if md&iTime != 0 && !r.diag {
-		n, p50, p90, p99 := r.histWindow()
+		n, p50, p90, p99, p10, p25, p75, p95 := r.histWindow()
 		sb.WriteString(`,"lat":[`)
 		sb.WriteString(strconv.FormatUint(n, 10))
 		sb.WriteByte(',')
@@ -1083,7 +1089,15 @@ func (r *Recorder) flush(winStart time.Time, buckets []bucket) {
 		sb.WriteString(strconv.FormatInt(p90, 10))
 		sb.WriteByte(',')
 		sb.WriteString(strconv.FormatInt(p99, 10))
-		sb.WriteString(`],"sample":`)
+		sb.WriteByte(',')
+		sb.WriteString(strconv.FormatInt(p10, 10)) // gordionj3: p10, p25, p75
+		sb.WriteByte(',')
+		sb.WriteString(strconv.FormatInt(p25, 10))
+		sb.WriteByte(',')
+		sb.WriteString(strconv.FormatInt(p75, 10))
+		sb.WriteString(`],"lat95":`) // L4 round 7: the window's p95 (ns), beside the array so every reader of lat[] stands
+		sb.WriteString(strconv.FormatInt(p95, 10))
+		sb.WriteString(`,"sample":`)
 		sb.WriteString(strconv.FormatUint(uint64(atomic.LoadUint32(&r.sampleN)), 10))
 	}
 	if (md&iTime == 0 || !r.diag) && md&iCount != 0 {
