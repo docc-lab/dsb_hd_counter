@@ -16,6 +16,7 @@
 #      WINDOW_MS=100 RAW=1 DISABLE=0 (GORDION_DISABLE for the B0 overhead run) PERF_HOOKS=0
 #      STRESSOR=none|aggressor|capacity-cut (label in meta.json, F9) JAEGER_SAMPLE_RATIO=0
 #      PIN=0 (Phase J): the SUT without taskset and without GOMAXPROCS (Go takes it from cpu.max)
+#      STATS_PORT=9095 (Dec 7 2026): every deployed service's recorder serves its cumulative arrivals at :STATS_PORT/stats (0 = off)
 set -euo pipefail
 
 HR=${HR:-/local/hr/hotelReservation}
@@ -35,6 +36,7 @@ GATE_CAP=${GATE_CAP:-}
 PERF_HOOKS=${PERF_HOOKS:-0}
 STRESSOR=${STRESSOR:-none}
 JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-0}
+STATS_PORT=${STATS_PORT:-9095}   # Dec 7 2026: GORDION_STATS_PORT, the recorder's /stats endpoint (the controller's arrivals-based serving check reads the replica's); 0 = off
 OTHER_NODES=${OTHER_NODES:-node-1,node-2,node-3}
 DB_NODE=${DB_NODE:-node-3}
 SERVICES="frontend search geo rate profile recommendation user reservation"
@@ -44,7 +46,7 @@ export PATH=${GOROOT_OVERRIDE:+$GOROOT_OVERRIDE/bin:}$PATH:/usr/local/go/bin:$HO
 
 log() { echo "[$(date +%H:%M:%S)] $*" >&2; }
 
-hostdir() { if [ "$1" = "node-4" ]; then echo /mnt/extra/gordion; else echo /var/tmp/gordion; fi; }
+hostdir() { echo ${GORDION_HOSTDIR:-/var/tmp/gordion}; }   # Dec 1 (A6): one path on every node (node-4 used /mnt/extra/gordion before: the queues' control file and recorder reads under /var/tmp/gordion never met the pod)
 container() { echo "hotel-reserv-$1"; }
 
 cmd_build() {
@@ -111,7 +113,7 @@ print(n)")\"}"
     \"containers\":[{\"name\":\"$(container $svc)\",\"image\":\"$REGISTRY/hr-gordion:$TAG\",\"imagePullPolicy\":\"Always\",\"command\":$cmd,
       \"env\":[{\"name\":\"GORDION_OUT\",\"value\":\"/data/$run-$svc.jsonl\"},{\"name\":\"GORDION_CLIENT_OUT\",\"value\":\"/data/$run-$svc-client.jsonl\"},
               {\"name\":\"GORDION_WINDOW_MS\",\"value\":\"$WINDOW_MS\"},{\"name\":\"GORDION_RAW\",\"value\":\"$RAW\"},{\"name\":\"GORDION_DISABLE\",\"value\":\"$DISABLE\"},{\"name\":\"GORDION_GATE\",\"value\":\"$GATE\"},{\"name\":\"GORDION_GATE_CAP\",\"value\":\"$GATE_CAP\"},
-              {\"name\":\"PERF_HOOKS\",\"value\":\"$PERF_HOOKS\"},{\"name\":\"JAEGER_SAMPLE_RATIO\",\"value\":\"$JAEGER_SAMPLE_RATIO\"}$gomax],
+              {\"name\":\"PERF_HOOKS\",\"value\":\"$PERF_HOOKS\"},{\"name\":\"JAEGER_SAMPLE_RATIO\",\"value\":\"$JAEGER_SAMPLE_RATIO\"},{\"name\":\"GORDION_STATS_PORT\",\"value\":\"$STATS_PORT\"}$gomax],
       \"volumeMounts\":[{\"name\":\"gordion\",\"mountPath\":\"/data\"}]}]}}}}" >/dev/null
   # no CFS quota on any service (pinning does the isolation)
   kubectl patch deployment $svc --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/resources","value":{}}]' >/dev/null

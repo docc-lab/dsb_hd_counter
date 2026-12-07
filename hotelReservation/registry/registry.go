@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"time"
 
 	consul "github.com/hashicorp/consul/api"
@@ -17,7 +18,7 @@ func NewClient(addr string) (*Client, error) {
 
 	var c *consul.Client
 	var err error
-	
+
 	// Retry connection to Consul with backoff
 	for i := 0; i < 5; i++ {
 		c, err = consul.NewClient(cfg)
@@ -29,7 +30,7 @@ func NewClient(addr string) (*Client, error) {
 				return &Client{c}, nil
 			}
 		}
-		
+
 		log.Error().Msgf("Failed to connect to Consul (attempt %d/5): %v", i+1, err)
 		if i < 4 {
 			time.Sleep(time.Duration(i+1) * 2 * time.Second)
@@ -99,19 +100,17 @@ func (c *Client) Register(name string, id string, ip string, port int) error {
 			return err
 		}
 	}
-	
-	// Register without health checks to prevent automatic deregistration
-	// Health checks were causing services to be deregistered due to network connectivity issues
+
 	reg := &consul.AgentServiceRegistration{
 		ID:      id,
 		Name:    name,
 		Port:    port,
 		Address: ip,
-		// No health check - services will stay registered until manually deregistered
+		Check:   TCPCheck(id, name, ip, port),
 	}
-	
+
 	log.Info().Msgf("Trying to register service [ name: %s, id: %s, address: %s:%d ]", name, id, ip, port)
-	
+
 	// Retry registration with backoff
 	for i := 0; i < 3; i++ {
 		err := c.Agent().ServiceRegister(reg)
@@ -124,11 +123,51 @@ func (c *Client) Register(name string, id string, ip string, port int) error {
 			time.Sleep(time.Duration(i+1) * time.Second)
 		}
 	}
-	
+
 	return fmt.Errorf("failed to register service after 3 attempts")
 }
 
 // Deregister removes the service address from registry
 func (c *Client) Deregister(id string) error {
 	return c.Agent().ServiceDeregister(id)
+}
+
+// TCPCheck is the health check every instance registers with (Dec 7 2026, the replica fixes of RESULTS-L 7.19): a
+// TCP connect to the instance's own port every HR_CONSUL_CHECK_INTERVAL (1s), critical after
+// HR_CONSUL_CHECK_FAILURES (2) failed connects, and removed by Consul after HR_CONSUL_DEREG_AFTER (1m, Consul's
+// minimum) critical. The callers resolve passing instances only (dialer.Dial), so a dead pod's address leaves their
+// lists within a few seconds even when the pod was killed without its SIGTERM deregistration. The kernel answers
+// the connect from the listen queue, so a CPU-throttled instance still passes. The registrations of the earlier
+// images had no check (they had been dropped for "network connectivity issues"); HR_CONSUL_CHECK=off restores that.
+func TCPCheck(id, name, ip string, port int) *consul.AgentServiceCheck {
+	if os.Getenv("HR_CONSUL_CHECK") == "off" {
+		return nil
+	}
+	return &consul.AgentServiceCheck{
+		CheckID: "tcp-" + id,
+		Name:    name + " tcp",
+		TCP:     net.JoinHostPort(ip, strconv.Itoa(port)),
+		// passing from the registration: the services register after their listener is open, and the callers resolve
+		// passing instances only, so a new pod is reachable at once instead of after the check's first run (a new
+		// check starts critical by default; the Dec 7 live check saw the first call ~1 s later for it)
+		Status:                         consul.HealthPassing,
+		Interval:                       envOr("HR_CONSUL_CHECK_INTERVAL", "1s"),
+		Timeout:                        envOr("HR_CONSUL_CHECK_TIMEOUT", "1s"),
+		FailuresBeforeCritical:         envIntOr("HR_CONSUL_CHECK_FAILURES", 2),
+		DeregisterCriticalServiceAfter: envOr("HR_CONSUL_DEREG_AFTER", "1m"),
+	}
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envIntOr(key string, def int) int {
+	if v, err := strconv.Atoi(os.Getenv(key)); err == nil && v >= 0 {
+		return v
+	}
+	return def
 }

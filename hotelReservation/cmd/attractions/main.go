@@ -9,6 +9,7 @@ import (
 
 	"github.com/docc-lab/dsb_hd_counter/hotelReservation/registry"
 	"github.com/docc-lab/dsb_hd_counter/hotelReservation/services/attractions"
+	"github.com/docc-lab/dsb_hd_counter/hotelReservation/shutdown"
 	"github.com/docc-lab/dsb_hd_counter/hotelReservation/tracing"
 	"github.com/docc-lab/dsb_hd_counter/hotelReservation/tune"
 
@@ -87,5 +88,6 @@ func main() {
 	}
 
 	log.Info().Msg("Starting server...")
+	shutdown.OnTerm("attractions", srv.Shutdown) // Dec 7 2026: SIGTERM deregisters from consul, then exits (RESULTS-L 7.19)
 	log.Fatal().Msg(srv.Run().Error())
 }

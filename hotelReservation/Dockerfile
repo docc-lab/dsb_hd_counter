@@ -14,6 +14,7 @@ COPY gordion/ gordion/
 COPY interceptor/ interceptor/
 COPY registry/ registry/
 COPY services/ services/
+COPY shutdown/ shutdown/
 COPY tls/ tls/
 COPY tracing/ tracing/
 COPY tune/ tune/

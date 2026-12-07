@@ -298,6 +298,9 @@ type Recorder struct {
 	out      *bufio.Writer
 	outFile  *os.File
 	stopCh   chan struct{}
+
+	// Dec 7 2026: the stats endpoint's counters (stats.go), added at every flush
+	cumA, cumN, nWin, lastWin int64 // atomic
 }
 
 var (
@@ -322,6 +325,7 @@ func GetRecorder(serviceName string, protoService string, methods []string) (*Re
 	}
 	registry[serviceName] = r
 	if !r.disabled {
+		startStats() // GORDION_STATS_PORT (Dec 7 2026): the cumulative arrivals the controller's serving check reads
 		tapMu.Lock()
 		for i, m := range methods {
 			tapMap["/"+protoService+"/"+m] = tapEntry{rec: r, m: int32(i)}
@@ -1048,6 +1052,11 @@ func (r *Recorder) flush(winStart time.Time, buckets []bucket) {
 		ncs[i] = atomic.SwapInt64(&r.ncomp[i], 0)
 		nc += ncs[i]
 		ec += atomic.SwapInt64(&r.nerr[i], 0)
+	}
+	if (md&iTime == 0 || !r.diag) && md&iCount != 0 {
+		r.countWindow(winStart, arrivals, nc)
+	} else {
+		r.countWindow(winStart, arrivals, int64(len(allTotal)))
 	}
 	var slotNs int64 = -1
 	if md&iSlot != 0 {

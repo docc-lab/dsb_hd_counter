@@ -11,6 +11,7 @@ import (
 	"github.com/docc-lab/dsb_hd_counter/hotelReservation/registry"
 	"github.com/docc-lab/dsb_hd_counter/hotelReservation/services/perf"
 	"github.com/docc-lab/dsb_hd_counter/hotelReservation/services/search"
+	"github.com/docc-lab/dsb_hd_counter/hotelReservation/shutdown"
 	"github.com/docc-lab/dsb_hd_counter/hotelReservation/tracing"
 	"github.com/docc-lab/dsb_hd_counter/hotelReservation/tune"
 	"github.com/rs/zerolog"
@@ -106,6 +107,7 @@ func main() {
 		log.Info().Msg("Starting server with continuous windowed sampling...")
 		
 		// Start server (blocks until shutdown)
+		shutdown.OnTerm("search", srv.Shutdown) // Dec 7 2026: SIGTERM deregisters from consul, then exits (RESULTS-L 7.19)
 		if err := srv.Run(); err != nil {
 			log.Error().Err(err).Msg("Server failed")
 			os.Exit(1)
@@ -122,6 +124,7 @@ func main() {
 		}
 
 		log.Info().Msg("Starting server...")
+		shutdown.OnTerm("search", srv.Shutdown) // Dec 7 2026: SIGTERM deregisters from consul, then exits (RESULTS-L 7.19)
 		if err := srv.Run(); err != nil {
 			log.Error().Err(err).Msg("Server failed")
 			os.Exit(1)
